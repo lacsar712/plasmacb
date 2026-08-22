@@ -1,0 +1,89 @@
+:root {
+  --bg: #0b1220;
+  --panel: #121a2b;
+  --text: #e8eef8;
+  --muted: #8fa3bf;
+  --accent: #3d9cf5;
+  --danger: #e74c3c;
+  --ok: #2ecc71;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.top {
+  padding: 1.5rem 2rem;
+  border-bottom: 1px solid #1e2a40;
+  background: linear-gradient(135deg, #101828, #0b1220);
+}
+
+.brand {
+  font-size: 1.4rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--accent);
+}
+
+.tag { color: var(--muted); margin: 0.25rem 0 0; }
+
+main {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 1rem;
+  padding: 1rem 2rem 2rem;
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid #1e2a40;
+  border-radius: 10px;
+  padding: 1rem 1.25rem;
+}
+
+.panel h1, .panel h2 {
+  margin-top: 0;
+  font-size: 1rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+pre {
+  white-space: pre-wrap;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.profiles {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.room-card {
+  background: #0d1424;
+  border-radius: 6px;
+  padding: 0.75rem;
+  border-left: 3px solid var(--accent);
+}
+
+.actions button {
+  margin-right: 0.5rem;
+  margin-bottom: 0.5rem;
+  padding: 0.5rem 1rem;
+  border: none;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+}
+
+.actions button.danger { background: var(--danger); }
+.actions button:hover { opacity: 0.9; }
+
+#alarms { padding-left: 1.2rem; }
+#alarms li { margin-bottom: 0.35rem; color: var(--muted); }
