@@ -8,11 +8,16 @@ import (
 	"time"
 )
 
+// DwellWindow bounds process-clock chamber dwell confirmation.
+type DwellWindow struct {
+	ConfirmAfter time.Duration `json:"confirmAfter"`
+	WindowSpan   time.Duration `json:"windowSpan"`
+}
+
 // Config holds chamber control parameters.
 type Config struct {
 	ChamberID              string        `json:"chamberId"`
 	ListenAddr           string        `json:"listenAddr"`
-	StaticDir            string        `json:"staticDir"`
 	DefaultEnergyMeV     float64       `json:"defaultEnergyMeV"`
 	PlasmaDeadbandGyMin    float64       `json:"plasmaDeadbandGyMin"`
 	SampleStaleAfter     time.Duration `json:"sampleStaleAfter"`
@@ -30,8 +35,7 @@ type Config struct {
 	PollInterval         time.Duration `json:"pollInterval"`
 	RecipeWindow      time.Duration `json:"recipeWindow"`
 	HTTPClientTimeout    time.Duration `json:"httpClientTimeout"`
-	RFDriveWarmupSec    int           `json:"rfdriveWarmupSec"`
-	SteeringMaxOffsetMM  float64       `json:"steeringMaxOffsetMm"`
+	Dwell                DwellWindow   `json:"dwellWindow"`
 }
 
 // Default returns production-safe chamber defaults.
@@ -39,7 +43,6 @@ func Default() Config {
 	return Config{
 		ChamberID:             "LINAC-01",
 		ListenAddr:          ":8090",
-		StaticDir:           "web",
 		DefaultEnergyMeV:    6,
 		PlasmaDeadbandGyMin:   0.5,
 		SampleStaleAfter:    3 * time.Second,
@@ -57,8 +60,7 @@ func Default() Config {
 		PollInterval:        500 * time.Millisecond,
 		RecipeWindow:     30 * time.Minute,
 		HTTPClientTimeout:   5 * time.Second,
-		RFDriveWarmupSec:   120,
-		SteeringMaxOffsetMM: 5,
+		Dwell: DwellWindow{ConfirmAfter: 2 * time.Second, WindowSpan: 30 * time.Second},
 	}
 }
 
@@ -114,6 +116,9 @@ func (c Config) Validate() error {
 	}
 	if c.HTTPClientTimeout <= 0 {
 		return fmt.Errorf("httpClientTimeout must be positive")
+	}
+	if c.Dwell.ConfirmAfter <= 0 || c.Dwell.WindowSpan <= 0 {
+		return fmt.Errorf("dwellWindow must be positive")
 	}
 	return nil
 }

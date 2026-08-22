@@ -10,7 +10,7 @@ import (
 
 func TestIllegalTransitionNoEmit(t *testing.T) {
 	em := etch.NewCountingEmitter(0)
-	m := fsm.NewMachine("BL-1", em)
+	m := fsm.NewEtchMachine("BL-1", em)
 	_, err := m.Transition(model.SwitchRequest{To: model.EtchOn})
 	if err == nil {
 		t.Fatal("expected illegal transition error")
@@ -22,7 +22,7 @@ func TestIllegalTransitionNoEmit(t *testing.T) {
 
 func TestLegalPrepToOnEmits(t *testing.T) {
 	em := etch.NewCountingEmitter(0)
-	m := fsm.NewMachine("BL-1", em)
+	m := fsm.NewEtchMachine("BL-1", em)
 	if _, err := m.Transition(model.SwitchRequest{To: model.EtchStandby}); err != nil {
 		t.Fatal(err)
 	}

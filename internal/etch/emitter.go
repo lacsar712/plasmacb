@@ -3,6 +3,7 @@ package etch
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 
@@ -61,9 +62,19 @@ func (g *GuardedEmitter) Emit(ctx context.Context, cmd model.EtchCommand) error 
 	return err
 }
 
-// LastError returns the last emission failure text.
-func (g *GuardedEmitter) LastError() string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.lastErr
+// Classify maps etch delivery errors to operator categories.
+func Classify(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, model.EtchRecoverable) {
+		return "recoverable"
+	}
+	if errors.Is(err, model.PlasmaLimit) {
+		return "limit"
+	}
+	if errors.Is(err, ErrMatchDrift) {
+		return "drift"
+	}
+	return "fault"
 }

@@ -1,4 +1,4 @@
-// Command plasmacb runs the linear accelerator etch switching control service.
+// Command plasmacb runs the plasma etch chamber control service.
 package main
 
 import (
@@ -6,13 +6,10 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/lacsar712/plasmacb/internal/app"
 	"github.com/lacsar712/plasmacb/internal/config"
-	"github.com/lacsar712/plasmacb/internal/web"
 )
 
 func main() {
@@ -39,18 +36,7 @@ func main() {
 	}
 	application.StartPollers()
 
-	static := web.Handler()
-	if cfg.StaticDir != "" {
-		if st, err := os.Stat(cfg.StaticDir); err == nil && st.IsDir() {
-			static = http.FileServer(http.Dir(cfg.StaticDir))
-		} else if abs, err := filepath.Abs(cfg.StaticDir); err == nil {
-			if st, err := os.Stat(abs); err == nil && st.IsDir() {
-				static = http.FileServer(http.Dir(abs))
-			}
-		}
-	}
-
-	handler := application.AttachHTTP(static)
+	handler := application.AttachHTTP()
 	fmt.Printf("plasmacb listening on %s chamber=%s\n", cfg.ListenAddr, cfg.ChamberID)
 	if err := http.ListenAndServe(cfg.ListenAddr, handler); err != nil {
 		log.Fatal(err)

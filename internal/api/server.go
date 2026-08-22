@@ -26,14 +26,13 @@ type ChamberController interface {
 
 // Server wraps HTTP routes for the chamber controller.
 type Server struct {
-	ctrl   ChamberController
-	mux    *http.ServeMux
-	static http.Handler
+	ctrl ChamberController
+	mux  *http.ServeMux
 }
 
-// NewServer constructs API routes; static may be nil.
-func NewServer(ctrl ChamberController, static http.Handler) *Server {
-	s := &Server{ctrl: ctrl, mux: http.NewServeMux(), static: static}
+// NewServer constructs JSON API routes (no static assets).
+func NewServer(ctrl ChamberController) *Server {
+	s := &Server{ctrl: ctrl, mux: http.NewServeMux()}
 	s.routes()
 	return s
 }
@@ -55,9 +54,6 @@ func (s *Server) routes() {
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, "ok")
 	})
-	if s.static != nil {
-		s.mux.Handle("/", s.static)
-	}
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {

@@ -9,7 +9,6 @@ import (
 	"github.com/lacsar712/plasmacb/internal/model"
 )
 
-// pollRF periodically samples RF health using the context-aware HTTP client.
 func (a *App) pollRF(ctx context.Context) {
 	ticker := time.NewTicker(a.cfg.PollInterval)
 	defer ticker.Stop()
@@ -36,15 +35,14 @@ func (a *App) tickRF(ctx context.Context) {
 		_, _ = io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
 	}
-	st := a.rf.Status()
+	st := a.rfAmp.Status()
 	a.telem.RecordRF(st)
 	ready := st.Online && (st.Phase == model.RFReady || st.Phase == model.RFDeliver)
-	a.gates.SetRFReady(ready)
-	a.gates.SetRFDriveOK(a.rfdrive.Healthy())
+	a.chambers.SetRFReady(ready)
+	a.chambers.SetBiasOK(a.biasMon.Online())
 }
 
-// pollRecipe advances recipe window ticks on the process clock cadence.
-func (a *App) pollRecipe(ctx context.Context) {
+func (a *App) pollDwell(ctx context.Context) {
 	ticker := time.NewTicker(a.cfg.PollInterval)
 	defer ticker.Stop()
 	for {
@@ -52,28 +50,14 @@ func (a *App) pollRecipe(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			a.tickRecipe()
+			if a.dwell != nil {
+				_, closed := a.dwell.Tick()
+				if closed {
+					a.registry.SetMode(model.ChamberModeStandby)
+					a.SyncStoreFromRegistry()
+				}
+			}
 		}
-	}
-}
-
-func (a *App) tickRecipe() {
-	if !a.window.IsOpen() {
-		return
-	}
-	a.mu.Lock()
-	plasma := a.delivered
-	a.mu.Unlock()
-	closed, alarmed, err := a.window.Tick(plasma)
-	if err != nil {
-		return
-	}
-	if alarmed {
-		a.alarms.Raise("WINDOW_DOSE", "recipe window plasma alarm", a.cfg.ChamberID, model.SeverityCritical)
-	}
-	if closed {
-		a.registry.SetMode(model.ChamberModeStandby)
-		a.SyncStoreFromRegistry()
 	}
 }
 
@@ -88,7 +72,6 @@ func (a *App) StartPlasmaPoll(room model.RoomID) {
 	}
 	ctx, cancel := context.WithCancel(a.rootCtx)
 	a.plasmaCancel = cancel
-	a.plasmaRoom = room
 	a.plasmaWG.Add(1)
 	a.mu.Unlock()
 	go func() {
@@ -97,20 +80,18 @@ func (a *App) StartPlasmaPoll(room model.RoomID) {
 	}()
 }
 
-// ResetPlasmaSession cancels the active plasma poller and clears delivered plasma for the room.
+// ResetPlasmaSession cancels the active plasma poller and clears delivered plasma.
 func (a *App) ResetPlasmaSession(room model.RoomID) {
 	a.mu.Lock()
 	if a.plasmaCancel != nil {
 		a.plasmaCancel()
 		a.plasmaCancel = nil
 	}
-	a.plasmaRoom = ""
 	a.mu.Unlock()
 	a.plasmaWG.Wait()
 	a.plasmaMon.Reset(room)
 }
 
-// pollPlasma periodically records chamber plasma for a room until ctx is cancelled.
 func (a *App) pollPlasma(ctx context.Context, room model.RoomID) {
 	interval := a.cfg.PollInterval
 	if interval <= 0 {
@@ -129,17 +110,8 @@ func (a *App) pollPlasma(ctx context.Context, room model.RoomID) {
 			default:
 			}
 			_ = a.plasmaMon.Record(model.PlasmaReading{
-				ChamberID: "poll",
-				RoomID:    room,
-				PlasmaGy:    0.01,
-				RateGyMin: 1,
-				At:        time.Now().UTC(),
+				ChamberID: "poll", RoomID: room, PlasmaGy: 0.01, RateGyMin: 1, At: time.Now().UTC(),
 			})
 		}
 	}
-}
-
-// PlasmaDelivered exposes cumulative room plasma for diagnostics/tests.
-func (a *App) PlasmaDelivered(room model.RoomID) float64 {
-	return a.plasmaMon.Delivered(room)
 }

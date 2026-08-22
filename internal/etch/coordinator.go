@@ -8,49 +8,61 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lacsar712/plasmacb/internal/plasma"
-	"github.com/lacsar712/plasmacb/internal/model"
 	"github.com/lacsar712/plasmacb/internal/bias"
+	"github.com/lacsar712/plasmacb/internal/chamber"
+	"github.com/lacsar712/plasmacb/internal/matcher"
+	"github.com/lacsar712/plasmacb/internal/model"
+	"github.com/lacsar712/plasmacb/internal/plasma"
+	"github.com/lacsar712/plasmacb/internal/rf"
 )
 
 // Coordinator serializes etch delivery cycles so early returns never leave the lock held.
 type Coordinator struct {
-	mu       sync.Mutex
-	lease    *model.PathLease
-	ttl      time.Duration
-	rf       *rf.Amplifier
-	plasma     *plasma.Service
-	room     model.RoomID
-	lastErr  string
-	cycles   int
-	holds    int
+	mu     sync.Mutex
+	guard  *chamber.Guard
+	ttl    time.Duration
+	rfAmp  *rf.Amplifier
+	plasma *plasma.Service
+	bias   *bias.Plant
+	tuner  *matcher.Tuner
+	room   model.RoomID
+	lastErr string
+	cycles int
 }
 
 // NewCoordinator builds a etch path coordinator.
 func NewCoordinator(ttl time.Duration, rfAmp *rf.Amplifier, plasmaSvc *plasma.Service, room model.RoomID) *Coordinator {
+	book := chamber.NewBook()
 	return &Coordinator{
-		ttl:  ttl,
-		rf:   rfAmp,
+		ttl:    ttl,
+		rfAmp:  rfAmp,
 		plasma: plasmaSvc,
-		room: room,
+		room:   room,
+		guard:  chamber.NewGuard(book, room, ttl),
 	}
 }
 
-// RunDelivery acquires the exclusive lease, performs plasma precheck + RF delivery, and
+// SetBias binds the bias plant for precheck cycles.
+func (c *Coordinator) SetBias(plant *bias.Plant) { c.bias = plant }
+
+// SetTuner binds the matcher tuner for post-RF adjustment.
+func (c *Coordinator) SetTuner(t *matcher.Tuner) { c.tuner = t }
+
+// Run acquires the exclusive lease, performs plasma precheck + RF delivery, and
 // always releases via defer so an early return cannot block later deliveries.
-func (c *Coordinator) RunDelivery(ctx context.Context, cmd model.EtchCommand) (model.EtchResult, error) {
+func (c *Coordinator) Run(ctx context.Context, cmd model.EtchCommand) (model.EtchResult, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.holds++
 
-	if err := c.ensureLeaseLocked(cmd.SessionID, cmd.Operator, time.Now().UTC()); err != nil {
+	release, err := c.guard.Occupy(cmd.SessionID, cmd.Operator)
+	if err != nil {
 		c.lastErr = err.Error()
 		return model.EtchResult{SessionID: cmd.SessionID, Phase: model.EtchFault, Message: err.Error()}, err
 	}
+	defer release()
 
 	select {
 	case <-ctx.Done():
-		c.clearLeaseLocked()
 		c.lastErr = ctx.Err().Error()
 		return model.EtchResult{
 			SessionID: cmd.SessionID, Phase: model.EtchFault, Cancelled: true,
@@ -59,9 +71,18 @@ func (c *Coordinator) RunDelivery(ctx context.Context, cmd model.EtchCommand) (m
 	default:
 	}
 
+	if c.bias != nil {
+		if err := c.bias.Precheck(ctx, cmd.RoomID, cmd.EnergyMeV); err != nil {
+			c.lastErr = err.Error()
+			return model.EtchResult{
+				SessionID: cmd.SessionID, Phase: model.EtchFault, Message: err.Error(),
+				CompletedAt: time.Now().UTC(),
+			}, fmt.Errorf("bias precheck: %w", err)
+		}
+	}
+
 	if c.plasma != nil {
 		if err := c.plasma.EnsureBudget(cmd); err != nil {
-			c.clearLeaseLocked()
 			c.lastErr = err.Error()
 			return model.EtchResult{
 				SessionID: cmd.SessionID, Phase: model.EtchFault, Message: err.Error(),
@@ -70,9 +91,16 @@ func (c *Coordinator) RunDelivery(ctx context.Context, cmd model.EtchCommand) (m
 		}
 	}
 
+	if err := RunSequence(ctx, DefaultDwellSteps(), nil); err != nil {
+		c.lastErr = err.Error()
+		return model.EtchResult{
+			SessionID: cmd.SessionID, Phase: model.EtchFault, Cancelled: true,
+			Message: err.Error(), CompletedAt: time.Now().UTC(),
+		}, err
+	}
+
 	res, err := c.deliverLocked(ctx, cmd)
 	if err != nil {
-		c.clearLeaseLocked()
 		c.lastErr = err.Error()
 		if errors.Is(err, model.EtchRecoverable) {
 			return res, fmt.Errorf("etch path coordinator: %w", err)
@@ -80,12 +108,32 @@ func (c *Coordinator) RunDelivery(ctx context.Context, cmd model.EtchCommand) (m
 		return res, err
 	}
 	c.cycles++
-	c.clearLeaseLocked()
 	return res, nil
 }
 
+// RunDelivery is an alias for Run retained for legacy callers.
+func (c *Coordinator) RunDelivery(ctx context.Context, cmd model.EtchCommand) (model.EtchResult, error) {
+	return c.Run(ctx, cmd)
+}
+
 func (c *Coordinator) deliverLocked(ctx context.Context, cmd model.EtchCommand) (model.EtchResult, error) {
-	if c.rf == nil {
+	if c.bias != nil {
+		if err := c.bias.Apply(ctx, cmd.EnergyMeV); err != nil {
+			return model.EtchResult{
+				SessionID: cmd.SessionID, Phase: model.EtchFault, Message: err.Error(),
+				CompletedAt: time.Now().UTC(),
+			}, err
+		}
+	}
+	if c.rfAmp == nil {
+		if c.tuner != nil {
+			if err := c.tuner.Adjust(ctx, cmd.EnergyMeV, cmd.RateGyMin); err != nil {
+				return model.EtchResult{
+					SessionID: cmd.SessionID, Phase: model.EtchFault, Message: err.Error(),
+					CompletedAt: time.Now().UTC(),
+				}, err
+			}
+		}
 		return model.EtchResult{
 			SessionID: cmd.SessionID, Phase: model.EtchOn, DeliveredGy: cmd.PlasmaGy,
 			Emitted: true, CompletedAt: time.Now().UTC(), Message: "ok",
@@ -99,19 +147,21 @@ func (c *Coordinator) deliverLocked(ctx context.Context, cmd model.EtchCommand) 
 		}, fmt.Errorf("rf delivery cancelled: %w", ctx.Err())
 	default:
 	}
-	applied, err := c.rf.Deliver(ctx, cmd.EnergyMeV, cmd.RateGyMin)
+	applied, err := c.rfAmp.Deliver(ctx, cmd.EnergyMeV, cmd.RateGyMin)
 	if err != nil {
 		wrapped := fmt.Errorf("rf amplifier room=%s: %w", c.room, err)
-		if errors.Is(err, model.EtchRecoverable) {
-			return model.EtchResult{
-				SessionID: cmd.SessionID, Phase: model.EtchFault, Message: err.Error(),
-				CompletedAt: time.Now().UTC(),
-			}, wrapped
-		}
 		return model.EtchResult{
 			SessionID: cmd.SessionID, Phase: model.EtchFault, Message: err.Error(),
 			CompletedAt: time.Now().UTC(),
 		}, wrapped
+	}
+	if c.tuner != nil {
+		if err := c.tuner.Adjust(ctx, cmd.EnergyMeV, cmd.RateGyMin); err != nil {
+			return model.EtchResult{
+				SessionID: cmd.SessionID, Phase: model.EtchFault, Message: err.Error(),
+				CompletedAt: time.Now().UTC(),
+			}, fmt.Errorf("matcher adjust: %w", err)
+		}
 	}
 	return model.EtchResult{
 		SessionID: cmd.SessionID, Phase: model.EtchOn, DeliveredGy: cmd.PlasmaGy,
@@ -124,7 +174,7 @@ func (c *Coordinator) deliverLocked(ctx context.Context, cmd model.EtchCommand) 
 func (c *Coordinator) TryBusy() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.lease != nil && time.Now().Before(c.lease.Expires)
+	return c.guard != nil && c.guard.Busy()
 }
 
 // LastError returns last failure text.
@@ -139,38 +189,4 @@ func (c *Coordinator) Cycles() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.cycles
-}
-
-// Holds returns diagnostic lock hold count.
-func (c *Coordinator) Holds() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.holds
-}
-
-func (c *Coordinator) ensureLeaseLocked(id model.SessionID, holder string, now time.Time) error {
-	if c.lease != nil && now.Before(c.lease.Expires) && c.lease.SessionID != id {
-		return fmt.Errorf("path lease held by %s until %s", c.lease.Holder, c.lease.Expires.Format(time.RFC3339))
-	}
-	if holder == "" {
-		holder = "system"
-	}
-	c.lease = &model.PathLease{
-		SessionID: id,
-		Holder:    holder,
-		Acquired:  now,
-		Expires:   now.Add(c.ttl),
-	}
-	return nil
-}
-
-func (c *Coordinator) clearLeaseLocked() {
-	c.lease = nil
-}
-
-// ForceExpire clears lease (tests / operator override).
-func (c *Coordinator) ForceExpire() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.lease = nil
 }
